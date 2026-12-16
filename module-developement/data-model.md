@@ -239,22 +239,34 @@ sqlite3 /storage/usbdisk1/mikopbx/custom_modules/ModuleBlackList/db/module.db .t
     The lexer splits off `NOT` and looks up the rest as a column, so the query
     fails with "Column 'e_text' doesn't belong to any of the selected models"
     (for `note_text`), "Column 'es' …" (for `notes`) and so on. The same happens
-    in `order` and `columns`, not only in `conditions`.
+    in `order` and `columns`, not only in `conditions`. A qualified name
+    `n.note_text` in the query builder fails too ("no such column: n.e_text").
   * **A name that equals a PHQL keyword** breaks with "Syntax error, unexpected
     token …": `order`, `limit`, `group`, `offset`, `select`, `from`, `where`,
     `and`, `or`, `not`, `in`, `is`, `like`, `as`, `between`, `on`, `all`, `by`,
     `set`, `values`, `case`, `end`, `asc`, `desc`.
+  * **`null`, `true` and `false` fail silently.** PHQL turns them into the
+    SQL literals `NULL`, `TRUE`, `FALSE` instead of column references. For a
+    column named `null`, `null = :v:` returns no rows (`[null] = :v:` returns
+    the matching row), `'order' => 'null DESC'` does not sort, and
+    `'columns' => 'null'` returns NULL. `true`/`false` return the right rows
+    on SQLite only because SQLite resolves a bare `TRUE`/`FALSE` to a column
+    of that name; do not rely on it.
   * Other keyword prefixes are safe: `or_`, `and_`, `in_`, `is_`, `like_`,
-    `between_`, `as_`, `null_`, `limit_`, `order_`, `select_`, `group_`,
-    `ordering`, `index_num`, `island`, `asset`, `isActive`, `nullable` all work
-    unescaped. `null`, `true` and `false` work as whole names too.
+    `between_`, `as_`, `null_`, `true_`, `false_`, `limit_`, `order_`,
+    `select_`, `group_`, `ordering`, `index_num`, `island`, `asset`,
+    `isActive`, `nullable` all work unescaped and return the same rows as the
+    bracketed query.
   * Magic finders such as `findFirstByNoteText()` are not affected.
 
   Rule: in every `conditions`, `order`, `columns` string and query-builder
-  `where()` / `orderBy()` call, wrap column names in square brackets:
+  `where()` / `orderBy()` / `columns()` call, wrap column names in square brackets:
   `'[note_text] = :text:'`, `'order' => '[notes] DESC'`. Brackets always work,
   so the rule costs nothing. For new tables, also avoid names that start with
-  `not` (use `comment`, `memo`, `remark` instead of `note`/`notes`).
+  `not` (use `comment`, `memo`, `remark` instead of `note`/`notes`) and the
+  names `null`, `true`, `false`. The core models `Providers`,
+  `IncomingRoutingTable` and `OutgoingRoutingTable` have a `note` column:
+  write `[note]` when you query them.
 
 ## Relationships
 
