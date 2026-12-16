@@ -146,6 +146,7 @@ What `moduleUniqueID` controls:
 | Database table prefix | `m_{Entity}` (per model) | `m_BlackListNumbers` |
 | URL slug (routes, assets, REST) | `module-{kebab-case}` | `module-black-list` |
 | Admin-cabinet route | `/{slug}/{controller}/{action}` | `/module-black-list/module-black-list/index` |
+| Translation keys the Core reads | `Breadcrumb{ID}`, `SubHeader{ID}`, `rep{ID}`, optional `mo_{ID}` | `BreadcrumbModuleBlackList`, `mo_ModuleBlackList` |
 
 The database table name is set per-model with `setSource()`. In the template's model
 `Models/ModuleTemplate.php` it is `$this->setSource('m_ModuleTemplate')`; for our
@@ -162,7 +163,10 @@ menu entry — it is not a URL.
 {% hint style="warning" %}
 Rename **consistently**. When you change `moduleUniqueID`, you must also update the
 namespace in every PHP file, the directory name, the PSR-4 prefix in `composer.json`,
-the model `setSource()` calls, and the kebab-case asset / slug names. A mismatch
+the model `setSource()` calls, the kebab-case asset / slug names, and the
+`Breadcrumb{ID}` / `SubHeader{ID}` / `rep{ID}` keys in every `Messages/*.php` file
+(see [Keys the Core reads by name](translations.md#keys-the-core-reads-by-name);
+do not add `mo_Module{ID}`, the Core never reads it). A mismatch
 between the namespace segment and the directory name will break module discovery.
 {% endhint %}
 

@@ -75,7 +75,8 @@ return [
     // module UniqueID, %represent% is filled with the linked module name
     'repModuleBlackList'                    => 'Черный список - %represent%',
 
-    // Model title used by getRepresent() — mo_<UniqueID>, single "Module"
+    // Optional: module name used by getRepresent() — mo_<UniqueID>, the
+    // UniqueID taken as is (never mo_Module<UniqueID>)
     'mo_ModuleBlackList'                    => 'Черный список',
 
     // Page chrome. BreadcrumbModuleBlackList is ALSO the left-menu caption:
@@ -137,7 +138,6 @@ the module defines, with empty string values:
 <?php
 return [
     'repModuleTemplate' => '',
-    'mo_ModuleModuleTemplate' => '',
     'BreadcrumbModuleTemplate' => '',
     'SubHeaderModuleTemplate' => '',
     'module_template_AddNewRecord' => '',
@@ -224,16 +224,43 @@ get their representation from the `ModulesModelsBase` override described above.
 
 {% hint style="danger" %}
 Use the placeholder spelled **`%represent%`** — that is the name the Core passes
-(`['represent' => …]`). Some shipped starter files (`ModuleTemplate`,
-`ModuleUsersGroups`) contain the misspelling `%repesent%` and even leftover demo
-text like "Module amoCRM"; do **not** copy those into your module. Match the
-placeholder name the Core supplies, or the substitution will not happen.
+(`['represent' => …]`). Machine translation tends to "translate" the placeholder
+too (`%representante%`, `%repräsentieren%`), and older copies of the template
+carry the misspelling `%repesent%`. In every one of these cases the placeholder
+is printed as is. Check every locale after a translation pass.
+{% endhint %}
 
-The same starter files also ship the model-title key with a doubled prefix —
-`mo_ModuleModuleTemplate`, `mo_ModuleModuleUsersGroups`. The Core reads
-`mo_` **+ moduleUniqueID** (`ModulesModelsBase::getRepresent()`, line 75), i.e.
-`mo_ModuleTemplate` / `mo_ModuleUsersGroups`, so the doubled keys are dead
-weight and the key that is actually looked up is missing. Use the single form.
+### Keys the Core reads by name
+
+Most keys are yours: the Core resolves them only because your own code or Volt
+templates ask for them. A few keys the Core builds **itself** from the module
+UniqueID. Define them with exactly these names:
+
+| Key | Where the Core reads it | What the user sees | If missing |
+| --- | --- | --- | --- |
+| `Breadcrumb{ModuleUniqueID}` | `PbxExtensionSetupBase::addToSidebar()` (menu caption), `PbxExtensionSetupBase::registerNewModule()` (`m_PbxExtensionModules.name` at install), `PbxExtensionModules/indexTabs/installedTab.volt`, `partials/modulesHeader.volt` | Left-menu caption, module name in **Modules → Installed**, page heading | The raw key is shown |
+| `SubHeader{ModuleUniqueID}` | `PbxExtensionSetupBase::registerNewModule()` (description), `installedTab.volt`, `modulesHeader.volt` | Module description in the list, page sub-heading | The raw key is shown |
+| `rep{ModuleUniqueID}` | `ModulesModelsBase::getRepresent(true)` | Link to a module record in Core messages, e.g. "cannot delete, the record is used in …" (`ModelsBase`) or the "module settings" error on enable/disable (`PbxExtensionState`) | The raw key is shown |
+| `mo_{ModuleUniqueID}` | `ModulesModelsBase::getRepresent()` | Module name inside those messages (the text of the `rep…` link) | The raw key is shown; nothing else breaks |
+| `Breadcrumb{Controller}` / `Breadcrumb{Controller}{Action}` | `BaseController` | Browser tab title | The raw key is shown |
+
+Paths are relative to `Core/src/`: `Modules/Setup/PbxExtensionSetupBase.php`,
+`Modules/Models/ModulesModelsBase.php`, `AdminCabinet/Controllers/BaseController.php`,
+`AdminCabinet/Views/…`.
+
+`mo_{ModuleUniqueID}` is **optional**. The Core needs it only when a record of your
+module shows up in one of the Core messages above, which happens when your
+models are linked to Core models through relations. The ModuleTemplate scaffold does not
+define it.
+
+{% hint style="warning" %}
+**Do not define `mo_Module{ModuleUniqueID}`** (the `Module` prefix doubled, e.g.
+`mo_ModuleModuleTemplate`). The Core never reads it: `getRepresent()` looks up
+`'mo_' . $this->moduleUniqueId`, i.e. `mo_ModuleTemplate`. Older copies of
+ModuleTemplate and of the example modules shipped this key. If your module was
+cloned from one of them, delete it from every locale. If your module had no
+`Breadcrumb{ModuleUniqueID}` and relied on that key for its name in the module
+list, rename it to `Breadcrumb{ModuleUniqueID}`.
 {% endhint %}
 
 ## Key naming conventions
@@ -241,7 +268,7 @@ weight and the key that is actually looked up is missing. Use the single form.
 | Key shape                          | Used for                                  | Example                                   |
 | ---------------------------------- | ----------------------------------------- | ----------------------------------------- |
 | `module_{feature}_{Name}`          | UI labels, buttons, validation prompts    | `module_black_list_AddNewRecord`          |
-| `mo_{ModuleUniqueID}`              | Model title used by `getRepresent()`      | `mo_ModuleBlackList`                      |
+| `mo_{ModuleUniqueID}`              | Optional module name used by `getRepresent()` (never `mo_Module…`) | `mo_ModuleBlackList` |
 | `Breadcrumb{Page}`                 | Breadcrumb / page heading — and the left-menu caption for `Breadcrumb{ModuleUniqueID}` | `BreadcrumbModuleBlackList` |
 | `SubHeader{Page}`                  | Sub-header descriptive text               | `SubHeaderModuleBlackList`                |
 | `rep{ModuleUniqueID}`              | Model representation (with `%represent%`) | `repModuleBlackList`                      |
