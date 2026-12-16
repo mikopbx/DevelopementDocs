@@ -55,7 +55,10 @@ agent-skills/
     ├── asterisk-validator/
     ├── asterisk-tester/
     ├── babel-compiler/
-    └── translations/
+    ├── translations/            # + scripts/check-catalogs.js
+    ├── mikopbx-quality-gate/    # review checklist, commit hooks, deny-list
+    ├── mikopbx-api-test-loop/
+    └── mikopbx-playwright/      # Playwright test MCP workspace
 ```
 
 Whenever a page in this guide cites `reference/hook-reference.md` or
@@ -140,10 +143,32 @@ during generation, testing and release.
 | `asterisk-validator` | Validating generated Asterisk configuration files and Asterisk logs.                                      |
 | `asterisk-tester`    | Running dialplan and call-flow scenarios against a MikoPBX instance.                                      |
 | `babel-compiler`     | Transpiling ES6+ admin-interface JavaScript to the ES5 bundle MikoPBX ships.                              |
-| `translations`       | Managing the multilingual `Messages/` catalogs with Russian as the source language.                       |
+| `translations`       | Managing the multilingual `Messages/` catalogs with Russian as the source language; `scripts/check-catalogs.js` checks key parity and syntax. |
+| `mikopbx-quality-gate` | Reviewing an agent's diff before committing, commit hooks that enforce the review and the catalog check, a read deny-list for generated files. |
+| `mikopbx-api-test-loop` | Making REST API tests green in the dev container with a bounded test-fix loop (logs, `php -l`, restart, stop rules). |
+| `mikopbx-playwright` | Checking the admin interface and module pages in headless Chromium through the Playwright test MCP server. |
 
 `/mikopbx-module` calls `babel-compiler` and `translations` itself during generation, so
 install at least those three together.
+
+### Quality gate and testing
+
+Three skills cover what happens after the code is written:
+
+* **`mikopbx-quality-gate`** — a review checklist aimed at the typical defects of
+  LLM-generated code (reimplemented helpers, invented defaults, leftover TODOs, broken
+  patterns, security). For Claude Code it ships hooks that block `git commit` until the diff
+  has been reviewed and the translation catalogs pass; for every other agent and for humans
+  there is a plain git `pre-commit` script (`php -l` on staged PHP plus the catalog check).
+* **`translations`** — besides translating, its `scripts/check-catalogs.js` verifies that
+  every `Messages/<lang>.php` loads and has the same keys as `ru.php`. Keys are read by PHP
+  itself (`php -r 'echo json_encode(array_keys(require $argv[1]));'`), so the check never
+  disagrees with the real syntax. For modules, missing keys are warnings (they fall back at
+  runtime); pass `--strict` to make them errors.
+* **`mikopbx-api-test-loop`** and **`mikopbx-playwright`** — a bounded loop for making REST
+  tests green (at most 10 iterations, stop when the same error repeats three times, never
+  weaken a test or a security check) and a Playwright test MCP setup for checking module pages
+  in a headless browser.
 
 ## Target platform
 
