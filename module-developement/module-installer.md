@@ -33,7 +33,8 @@ source yourself.
 
 There are two ways to install a module:
 
-* from a locally uploaded ZIP archive (recommended during development),
+* from a locally uploaded ZIP archive (recommended during development): in the admin cabinet or
+  from a script over REST API v3, see [Installing a module over REST API v3](#installing-a-module-over-rest-api-v3),
 * from the MIKO modules repository (the Marketplace).
 
 In both cases MikoPBX unzips the module files into the modules directory and then
@@ -655,6 +656,150 @@ pattern is to override one method, do your specific work, and call `parent::<met
 keep the standard behavior. The error strings you set via `$this->messages[]` are shown to the
 user, so make them actionable.
 {% endhint %}
+
+## Installing a module over REST API v3
+
+Everything the **Extension modules → Install module** button does can be scripted with REST
+API v3: log in, upload the ZIP, start the install, wait for it, then enable or disable the
+module. This is handy for a development loop ("build, install, enable" in one command) and
+for CI. The sequence below was checked on MikoPBX 2026.3.40 with
+`ModuleExampleForm` from the examples repository.
+
+The ZIP must have `module.json` at its root (not inside a `ModuleX/` folder):
+
+```bash
+cd ModuleBlackList && zip -r ../ModuleBlackList.zip . -x '.*'
+```
+
+### 1. Get a JWT
+
+```bash
+PBX=https://pbx.example.com
+API=$PBX/pbxcore/api/v3
+TOKEN=$(curl -s -X POST "$API/auth:login" \
+  --data-urlencode 'login=admin' --data-urlencode "password=$PBX_PASSWORD" \
+  -d rememberMe=false | jq -r .data.accessToken)
+AUTH="Authorization: Bearer $TOKEN"
+```
+
+The access token lives 15 minutes (`expiresIn: 900`), which is enough for one install. See
+[REST API authentication](../api/rest-api.md#authentication) for refresh tokens.
+
+### 2. Upload the ZIP through the Files API
+
+`POST /pbxcore/api/v3/files:upload` takes the Resumable.js chunk protocol the admin cabinet
+uses. A module ZIP fits into one chunk:
+
+```bash
+FILE_ID=upload$(date +%s)          # letters and digits only, see the warning below
+SIZE=$(wc -c < ModuleBlackList.zip | tr -d ' ')
+curl -s -H "$AUTH" -X POST "$API/files:upload" \
+  -F resumableIdentifier=$FILE_ID -F resumableFilename=ModuleBlackList.zip \
+  -F resumableChunkNumber=1 -F resumableTotalChunks=1 \
+  -F resumableChunkSize=$SIZE -F resumableTotalSize=$SIZE \
+  -F file=@ModuleBlackList.zip
+```
+
+```json
+{"result":true,"data":{"upload_id":"upload1797422854",
+ "filename":"/storage/usbdisk1/mikopbx/tmp/www_cache/upload_cache/upload1797422854/ModuleBlackList.zip",
+ "d_status":"MERGING"}}
+```
+
+`data.filename` is the `filePath` and `resumableIdentifier` is the `fileId` for the next step.
+The PBX merges chunks in the background. When it finishes,
+`GET $API/files:uploadStatus?resumableIdentifier=$FILE_ID` answers
+`"d_status":"UPLOAD_COMPLETE"`. You don't have to poll it: the installer waits for the merge
+itself (up to 120 s). Don't create the `merging_progress` file by hand; the upload writes it.
+
+{% hint style="warning" %}
+Use only letters and digits for `resumableIdentifier`, starting with a letter. The Files API
+also accepts `-` and `_`, but until the package is read the install operation is addressed as
+`/modules/<fileId>:getOperationStatus`, and `{id}` on the modules resource must match
+`[A-Za-z][A-Za-z0-9]*`. An identifier like `upload-123` makes that status URL return 404.
+{% endhint %}
+
+### 3. Install and wait for the operation
+
+```bash
+FILE_PATH=/storage/usbdisk1/mikopbx/tmp/www_cache/upload_cache/$FILE_ID/ModuleBlackList.zip
+curl -s -H "$AUTH" -X POST "$API/modules:installFromPackage" \
+  --data-urlencode "filePath=$FILE_PATH" -d fileId=$FILE_ID
+# {"result":true,"data":{"operationId":"720dad2bd74f956311ba975c"}}
+```
+
+The call returns at once with an `operationId`. Install, enable, disable and uninstall all run
+as journaled operations. Poll the operation until `terminal` is `true`:
+
+```bash
+curl -s -H "$AUTH" "$API/modules/$FILE_ID:getOperationStatus?operationId=720dad2bd74f956311ba975c"
+```
+
+```json
+{"result":true,"data":{"operationId":"720dad2bd74f956311ba975c",
+ "moduleUniqueId":"ModuleBlackList","operation":"install_package",
+ "state":"completed","stage":"Stage_VII_FinalStatus","progress":100,
+ "terminal":true,"errorMessages":[]}}
+```
+
+- `state` is `running` while the operation works, then `completed` or `failed`.
+- On failure `errorMessages` says why, for example
+  `File module.json not found in module archive …`.
+- The lookup is by `operationId`. `{id}` in the path only has to be a valid identifier: use
+  `fileId` before you know the module id, and the module id after that. `moduleUniqueId` in
+  the answer gives you the real id from `module.json`.
+- `GET $API/modules:getOperations` lists the active and recent operations.
+
+Installing a ZIP over a module that is already installed upgrades it. An enabled module
+stays enabled.
+
+### 4. Enable, disable, uninstall
+
+```bash
+curl -s -H "$AUTH" -X POST "$API/modules/ModuleBlackList:enable"
+curl -s -H "$AUTH" -X POST "$API/modules/ModuleBlackList:disable"
+curl -s -H "$AUTH" -X POST "$API/modules/ModuleBlackList:uninstall" -d keepSettings=false
+```
+
+Each call returns an `operationId`. Poll it with
+`GET $API/modules/ModuleBlackList:getOperationStatus?operationId=…` exactly as above.
+Notes:
+
+- Only one module operation runs at a time. A second command while one is running returns
+  HTTP 409 with `"Another module operation is still in progress"` and the running operation in
+  `data.activeOperation`. Wait for `terminal: true` before sending the next one.
+- `uninstall` requires `keepSettings`: `false` drops the module tables, `true` keeps a copy of
+  the module database for the next install (see
+  [the uninstall pipeline](#the-uninstall-pipeline-uninstallmodule)). Without the parameter the call fails with a PHP
+  error.
+- `disable` also accepts optional `reason` and `reasonText`.
+- `asyncChannelId` is optional. The admin cabinet passes it to get progress over nchan; a script
+  can rely on `getOperationStatus`.
+
+### A complete script
+
+[`scripts/install-module.sh`](https://github.com/mikopbx/agent-skills/blob/master/skills/mikopbx-module/scripts/install-module.sh)
+in the `mikopbx-module` skill does all of the above with error handling:
+
+```bash
+PBX_URL=https://pbx.example.com PBX_PASSWORD=... ./install-module.sh ModuleBlackList.zip          # install + enable
+PBX_URL=https://pbx.example.com PBX_PASSWORD=... ./install-module.sh ModuleBlackList.zip --cycle  # + disable + uninstall
+```
+
+`PBX_INSECURE=1` adds `curl -k` for a self-signed certificate.
+
+### Endpoints that don't work for this
+
+- `/pbxcore/api/modules/core/installFromPackage`, `…/core/getInstallationStatus` and the other
+  pre-v3 `modules/core/*` routes are gone. The path now matches the route for actions of an
+  external module (`/pbxcore/api/modules/{moduleName}/{actionName}`), so `core` is treated as
+  a module name and the answer is `Unknown action - installFromPackage in …PbxExtensionsProcessor`.
+- `GET $API/modules:getInstallationStatus?filePath=…` reads the progress file of the legacy
+  installer. The default pipeline uses the operations journal and never writes that file, so the
+  answer is always `"i_status":"PROGRESS_FILE_NOT_FOUND"`. Use `getOperationStatus`.
+- In 2026.3.40, `GET $API/modules` and `GET $API/modules/{id}` answer
+  `Unknown action - getList` / `getRecord`. To check the result of an install, use
+  `getOperationStatus` or the **Extension modules** page.
 
 ## Related pages
 
