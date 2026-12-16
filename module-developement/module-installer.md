@@ -683,7 +683,11 @@ AUTH="Authorization: Bearer $TOKEN"
 ```
 
 The access token lives 15 minutes (`expiresIn: 900`), which is enough for one install. See
-[REST API authentication](../api/rest-api.md#authentication) for refresh tokens.
+[REST API authentication](../api/rest-api.md#authentication) for refresh tokens. An API key
+created in the admin cabinet works too: put it in `TOKEN` instead of logging in.
+
+The blocks below form one shell session: each step takes its input (`FILE_PATH`, `OP`) from
+the previous answer, so you can paste them in order.
 
 ### 2. Upload the ZIP through the Files API
 
@@ -693,11 +697,12 @@ uses. A module ZIP fits into one chunk:
 ```bash
 FILE_ID=upload$(date +%s)          # letters and digits only, see the warning below
 SIZE=$(wc -c < ModuleBlackList.zip | tr -d ' ')
-curl -s -H "$AUTH" -X POST "$API/files:upload" \
+UPLOAD=$(curl -s -H "$AUTH" -X POST "$API/files:upload" \
   -F resumableIdentifier=$FILE_ID -F resumableFilename=ModuleBlackList.zip \
   -F resumableChunkNumber=1 -F resumableTotalChunks=1 \
   -F resumableChunkSize=$SIZE -F resumableTotalSize=$SIZE \
-  -F file=@ModuleBlackList.zip
+  -F file=@ModuleBlackList.zip)
+FILE_PATH=$(jq -r .data.filename <<<"$UPLOAD")   # where the PBX put the file
 ```
 
 ```json
@@ -707,7 +712,8 @@ curl -s -H "$AUTH" -X POST "$API/files:upload" \
 ```
 
 `data.filename` is the `filePath` and `resumableIdentifier` is the `fileId` for the next step.
-The PBX merges chunks in the background. When it finishes,
+Always take the path from the answer: the upload directory depends on the PBX storage
+configuration. The PBX merges chunks in the background. When it finishes,
 `GET $API/files:uploadStatus?resumableIdentifier=$FILE_ID` answers
 `"d_status":"UPLOAD_COMPLETE"`. You don't have to poll it: the installer waits for the merge
 itself (up to 120 s). Don't create the `merging_progress` file by hand; the upload writes it.
@@ -721,19 +727,34 @@ also accepts `-` and `_`, but until the package is read the install operation is
 
 ### 3. Install and wait for the operation
 
-```bash
-FILE_PATH=/storage/usbdisk1/mikopbx/tmp/www_cache/upload_cache/$FILE_ID/ModuleBlackList.zip
-curl -s -H "$AUTH" -X POST "$API/modules:installFromPackage" \
-  --data-urlencode "filePath=$FILE_PATH" -d fileId=$FILE_ID
-# {"result":true,"data":{"operationId":"720dad2bd74f956311ba975c"}}
-```
-
-The call returns at once with an `operationId`. Install, enable, disable and uninstall all run
-as journaled operations. Poll the operation until `terminal` is `true`:
+Install, enable, disable and uninstall all run as journaled operations: the POST returns at once
+with an `operationId`, and you poll that operation until `terminal` is `true`. Define two small
+helpers first:
 
 ```bash
-curl -s -H "$AUTH" "$API/modules/$FILE_ID:getOperationStatus?operationId=720dad2bd74f956311ba975c"
+# start <url> [curl args]: POST a module command, set OP or stop on rejection
+start() {
+  local r; r=$(curl -s -H "$AUTH" -X POST "$@")
+  OP=$(jq -r '.data.operationId? // empty' <<<"$r")
+  [ -n "$OP" ] || { echo "rejected: $(jq -c .messages <<<"$r")"; return 1; }
+}
+# wait_op <id>: poll OP until terminal, fail unless state is completed
+wait_op() {
+  local st
+  while :; do
+    st=$(curl -s -H "$AUTH" "$API/modules/$1:getOperationStatus?operationId=$OP")
+    [ "$(jq -r .data.terminal <<<"$st")" = true ] && break
+    sleep 2
+  done
+  jq -c .data <<<"$st"
+  [ "$(jq -r .data.state <<<"$st")" = completed ]
+}
+
+start "$API/modules:installFromPackage" \
+  --data-urlencode "filePath=$FILE_PATH" -d fileId=$FILE_ID && wait_op $FILE_ID
 ```
+
+The final status of the install looks like this:
 
 ```json
 {"result":true,"data":{"operationId":"720dad2bd74f956311ba975c",
@@ -751,18 +772,20 @@ curl -s -H "$AUTH" "$API/modules/$FILE_ID:getOperationStatus?operationId=720dad2
 - `GET $API/modules:getOperations` lists the active and recent operations.
 
 Installing a ZIP over a module that is already installed upgrades it. An enabled module
-stays enabled.
+stays enabled. The API does not ask for confirmation, so check first whether the module is
+already there if an upgrade is not what you want (see the script below).
 
 ### 4. Enable, disable, uninstall
 
+Start each command only after the previous one has finished:
+
 ```bash
-curl -s -H "$AUTH" -X POST "$API/modules/ModuleBlackList:enable"
-curl -s -H "$AUTH" -X POST "$API/modules/ModuleBlackList:disable"
-curl -s -H "$AUTH" -X POST "$API/modules/ModuleBlackList:uninstall" -d keepSettings=false
+start "$API/modules/ModuleBlackList:enable"  && wait_op ModuleBlackList
+start "$API/modules/ModuleBlackList:disable" && wait_op ModuleBlackList
+# Deletes the module and, with keepSettings=false, its tables and settings:
+start "$API/modules/ModuleBlackList:uninstall" -d keepSettings=false && wait_op ModuleBlackList
 ```
 
-Each call returns an `operationId`. Poll it with
-`GET $API/modules/ModuleBlackList:getOperationStatus?operationId=…` exactly as above.
 Notes:
 
 - Only one module operation runs at a time. A second command while one is running returns
@@ -779,13 +802,28 @@ Notes:
 ### A complete script
 
 [`scripts/install-module.sh`](https://github.com/mikopbx/agent-skills/blob/master/skills/mikopbx-module/scripts/install-module.sh)
-in the `mikopbx-module` skill does all of the above with error handling:
+in the `mikopbx-module` skill does all of the above with timeouts and error handling. It reads
+the module id from `module.json` in the ZIP and checks whether that module is already installed
+before it changes anything:
 
 ```bash
-PBX_URL=https://pbx.example.com PBX_PASSWORD=... ./install-module.sh ModuleBlackList.zip          # install + enable
-PBX_URL=https://pbx.example.com PBX_PASSWORD=... ./install-module.sh ModuleBlackList.zip --cycle  # + disable + uninstall
+export PBX_URL=https://pbx.example.com PBX_PASSWORD=...      # or PBX_API_KEY=...
+./install-module.sh ModuleBlackList.zip            # install + enable; refuses if already installed
+./install-module.sh ModuleBlackList.zip --upgrade  # install over an installed module, keeps its settings
+./install-module.sh ModuleBlackList.zip --cycle    # smoke test: install, enable, disable, uninstall
 ```
 
+{% hint style="danger" %}
+`--cycle` ends with `uninstall` and `keepSettings=false`, which deletes the module and its
+settings. Use it only on a disposable PBX, or with a module id that nobody uses on that PBX.
+The script refuses to start the cycle when the module is already installed, so it never removes
+a module it did not install in the same run.
+{% endhint %}
+
+REST API v3 in 2026.3.40 cannot list installed modules (see below), so the script checks for
+`<modules dir>/<id>/module.json` through the Files API (`GET $API/files/<path>`). The default
+directory is `/storage/usbdisk1/mikopbx/custom_modules`; set `PBX_MODULES_DIR` if your PBX
+keeps modules elsewhere. If that directory is not found, the script stops instead of guessing.
 `PBX_INSECURE=1` adds `curl -k` for a self-signed certificate.
 
 ### Endpoints that don't work for this
