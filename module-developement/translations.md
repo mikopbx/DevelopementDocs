@@ -250,8 +250,9 @@ Paths are relative to `Core/src/`: `Modules/Setup/PbxExtensionSetupBase.php`,
 
 `mo_{ModuleUniqueID}` is **optional**. The Core needs it only when a record of your
 module shows up in one of the Core messages above, which happens when your
-models are linked to Core models through relations. The ModuleTemplate scaffold does not
-define it.
+models are linked to Core models through relations. The ModuleTemplate scaffold
+defines it (`mo_ModuleTemplate`) with the same text as `Breadcrumb{ModuleUniqueID}`;
+rename it together with the other keys.
 
 {% hint style="warning" %}
 **Do not define `mo_Module{ModuleUniqueID}`** (the `Module` prefix doubled, e.g.
