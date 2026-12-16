@@ -274,7 +274,7 @@ class ModuleBlackListForm extends BaseForm
 `BaseForm` provides convenience helpers such as `addTextArea(...)` and `addCheckBox(...)` on top of Phalcon's element classes (`Text`, `Numeric`, `Password`, `Check`, `Select`, `Hidden`).
 
 {% hint style="warning" %}
-Always call `parent::initialize($entity, $options)` **first**. `BaseForm::initialize()` is the only place that fires the `WebUIConfigInterface::ON_BEFORE_FORM_INITIALIZE` hook (`Core/src/AdminCabinet/Forms/BaseForm.php`), which is how other modules inject or disable fields on your form. Skip it and that hook silently never runs. The scaffold's own `ModuleTemplateForm.php` predates this rule — follow `Extensions/EXAMPLES/WebInterface/ModuleExampleForm/App/Forms/ModuleExampleFormForm.php` instead.
+Always call `parent::initialize($entity, $options)` **first**. `BaseForm::initialize()` is the only place that fires the `WebUIConfigInterface::ON_BEFORE_FORM_INITIALIZE` hook (`Core/src/AdminCabinet/Forms/BaseForm.php`), which is how other modules inject or disable fields on your form. Skip it and that hook silently never runs. `ModuleTemplateForm.php` in the current ModuleTemplate `develop` does this. Older copies of the template skip the call, so add it if your module was cloned from one.
 {% endhint %}
 
 ### `App/Views/` — Volt templates
