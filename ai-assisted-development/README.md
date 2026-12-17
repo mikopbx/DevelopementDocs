@@ -160,9 +160,13 @@ Three skills cover what happens after the code is written:
   patterns, security), and commit hooks. What the hooks guarantee:
   * **Catalogs and PHP syntax — deterministic.** The native git `pre-commit` hook
     (`scripts/install-git-hook.sh`, works with any agent and for humans) checks the Git index,
-    i.e. exactly what is committed, including `git commit -a`, pathspec commits and deleted
-    catalogs. If `php`, `node` or the checker is missing while catalogs are committed, the
-    commit is blocked rather than silently allowed. `git commit --no-verify` skips it.
+    i.e. exactly what is committed, including `git commit -a` and pathspec commits. Deletions
+    are checked too: a deleted Russian catalog that other languages still have, a deleted file
+    of one language, and a language whose catalogs are all deleted compared with the last commit
+    block the commit; removing a language on purpose is explicit
+    (`CATALOG_ALLOW_REMOVE_LOCALES=<lang> git commit ...`). If `php`, `node` or the checker is
+    missing while catalogs are committed, the commit is blocked rather than silently allowed.
+    `git commit --no-verify` skips it; a one-commit override flag is honoured by both hooks.
   * **Review — not enforced.** The Claude Code hook blocks `git commit` until a review flag
     exists, but the agent creates that flag itself; it makes skipping the review deliberate,
     nothing more. The same hook repeats the catalog check for plain commits, follows
@@ -179,7 +183,9 @@ Three skills cover what happens after the code is written:
 **`require` executes PHP.** Running that one-liner yourself on a catalog from someone else's
 branch runs their code. The skill's checker does not: it first proves with the PHP tokenizer
 (which executes nothing) that the file contains only literal strings, and rejects anything else
-without running it. Even so, install the hooks only in checkouts you work on yourself, and review
+without running it. The file is read once and exactly the validated bytes are evaluated - it is
+not re-opened between the check and loading. The guarantee covers the catalogs only, not the rest
+of the checkout. Even so, install the hooks only in checkouts you work on yourself, and review
 other people's branches in a separate clone without your hooks. See "Trusted code boundary" in
 the [`mikopbx-quality-gate` skill](https://github.com/mikopbx/agent-skills/blob/master/skills/mikopbx-quality-gate/SKILL.md).
 {% endhint %}
