@@ -55,7 +55,10 @@ agent-skills/
     ├── asterisk-validator/
     ├── asterisk-tester/
     ├── babel-compiler/
-    └── translations/
+    ├── translations/            # + scripts/check-catalogs.js
+    ├── mikopbx-quality-gate/    # review checklist, commit hooks, deny-list
+    ├── mikopbx-api-test-loop/
+    └── mikopbx-playwright/      # Playwright test MCP workspace
 ```
 
 Whenever a page in this guide cites `reference/hook-reference.md` or
@@ -140,10 +143,57 @@ during generation, testing and release.
 | `asterisk-validator` | Validating generated Asterisk configuration files and Asterisk logs.                                      |
 | `asterisk-tester`    | Running dialplan and call-flow scenarios against a MikoPBX instance.                                      |
 | `babel-compiler`     | Transpiling ES6+ admin-interface JavaScript to the ES5 bundle MikoPBX ships.                              |
-| `translations`       | Managing the multilingual `Messages/` catalogs with Russian as the source language.                       |
+| `translations`       | Managing the multilingual `Messages/` catalogs with Russian as the source language; `scripts/check-catalogs.js` checks key parity and syntax of the working tree or the Git index. |
+| `mikopbx-quality-gate` | Reviewing an agent's diff before committing, a git pre-commit hook for catalogs and PHP syntax, Claude Code hooks that also ask for the review, a read deny-list for generated files. |
+| `mikopbx-api-test-loop` | Making REST API tests green in the dev container with a bounded test-fix loop (logs, `php -l`, restart, stop rules). |
+| `mikopbx-playwright` | Checking the admin interface and module pages in headless Chromium through the Playwright test MCP server. |
 
 `/mikopbx-module` calls `babel-compiler` and `translations` itself during generation, so
 install at least those three together.
+
+### Quality gate and testing
+
+Three skills cover what happens after the code is written:
+
+* **`mikopbx-quality-gate`** — a review checklist aimed at the typical defects of
+  LLM-generated code (reimplemented helpers, invented defaults, leftover TODOs, broken
+  patterns, security), and commit hooks. What the hooks guarantee:
+  * **Catalogs and PHP syntax — deterministic.** The native git `pre-commit` hook
+    (`scripts/install-git-hook.sh`, works with any agent and for humans) checks the Git index,
+    i.e. exactly what is committed, including `git commit -a` and pathspec commits. Deletions
+    are checked too: a deleted Russian catalog that other languages still have, a deleted file
+    of one language, and a language whose catalogs are all deleted compared with the last commit
+    block the commit; removing a language on purpose is explicit
+    (`CATALOG_ALLOW_REMOVE_LOCALES=<lang> git commit ...`). If `php`, `node` or the checker is
+    missing while catalogs are committed, the commit is blocked rather than silently allowed.
+    `git commit --no-verify` skips it; a one-commit override flag is honoured by both hooks.
+  * **Review — not enforced.** The Claude Code hook blocks `git commit` until a review flag
+    exists, but the agent creates that flag itself; it makes skipping the review deliberate,
+    nothing more. The same hook repeats the catalog check for plain commits, follows
+    `git -C <dir>` to the right repository, and refuses command forms it cannot analyse
+    (`cd dir && git commit`, `bash -c`, several commits in one command).
+* **`translations`** — besides translating, its `scripts/check-catalogs.js` verifies that
+  every `Messages/<lang>.php` (or Core `src/Common/Messages/<lang>/*.php`) is a literal array
+  with the same keys as `ru`. Keys are read with the semantics of
+  `php -r 'echo json_encode(array_keys(require $argv[1]));'`, so the check never disagrees
+  with the real syntax. For modules, missing keys are warnings (they fall back at runtime);
+  pass `--strict` to make them errors.
+
+{% hint style="warning" %}
+**`require` executes PHP.** Running that one-liner yourself on a catalog from someone else's
+branch runs their code. The skill's checker does not: it first proves with the PHP tokenizer
+(which executes nothing) that the file contains only literal strings, and rejects anything else
+without running it. The file is read once and exactly the validated bytes are evaluated - it is
+not re-opened between the check and loading. The guarantee covers the catalogs only, not the rest
+of the checkout. Even so, install the hooks only in checkouts you work on yourself, and review
+other people's branches in a separate clone without your hooks. See "Trusted code boundary" in
+the [`mikopbx-quality-gate` skill](https://github.com/mikopbx/agent-skills/blob/master/skills/mikopbx-quality-gate/SKILL.md).
+{% endhint %}
+
+* **`mikopbx-api-test-loop`** and **`mikopbx-playwright`** — a bounded loop for making REST
+  tests green (at most 10 iterations, stop when the same error repeats three times, never
+  weaken a test or a security check) and a Playwright test MCP setup for checking module pages
+  in a headless browser.
 
 ## Target platform
 
