@@ -232,11 +232,41 @@ sqlite3 /storage/usbdisk1/mikopbx/custom_modules/ModuleBlackList/db/module.db .t
 * The table name passed to `setSource()` must be unique within the module.
 * The model class name must be unique within the module.
 * Prefix module tables with `m_` so they never collide with core tables.
-* Beware of column names that begin with a PHQL keyword. A confirmed case: the
-  PHQL lexer splits `note_text` into `NOT` + `e_text`, and the query fails with
-  "Column 'e_text' doesn't belong to any of the selected models". Other
-  keyword-prefixed names may behave the same, so when in doubt bracket-escape
-  the column in every `conditions` string: `'[note_text] = :text:'`.
+* Beware of column names that the PHQL lexer reads as a keyword. Verified on
+  Phalcon 5.9.3 (MikoPBX 2026.3):
+  * **Any name that starts with `not`** breaks, case-insensitively and with or
+    without an underscore: `not_flag`, `note_text`, `notes`, `Notes`, `nothing`.
+    The lexer splits off `NOT` and looks up the rest as a column, so the query
+    fails with "Column 'e_text' doesn't belong to any of the selected models"
+    (for `note_text`), "Column 'es' …" (for `notes`) and so on. The same happens
+    in `order` and `columns`, not only in `conditions`. A qualified name
+    `n.note_text` in the query builder fails too ("no such column: n.e_text").
+  * **A name that equals a PHQL keyword** breaks with "Syntax error, unexpected
+    token …": `order`, `limit`, `group`, `offset`, `select`, `from`, `where`,
+    `and`, `or`, `not`, `in`, `is`, `like`, `as`, `between`, `on`, `all`, `by`,
+    `set`, `values`, `case`, `end`, `asc`, `desc`.
+  * **`null`, `true` and `false` fail silently.** PHQL turns them into the
+    SQL literals `NULL`, `TRUE`, `FALSE` instead of column references. For a
+    column named `null`, `null = :v:` returns no rows (`[null] = :v:` returns
+    the matching row), `'order' => 'null DESC'` does not sort, and
+    `'columns' => 'null'` returns NULL. `true`/`false` return the right rows
+    on SQLite only because SQLite resolves a bare `TRUE`/`FALSE` to a column
+    of that name; do not rely on it.
+  * Other keyword prefixes are safe: `or_`, `and_`, `in_`, `is_`, `like_`,
+    `between_`, `as_`, `null_`, `true_`, `false_`, `limit_`, `order_`,
+    `select_`, `group_`, `ordering`, `index_num`, `island`, `asset`,
+    `isActive`, `nullable` all work unescaped and return the same rows as the
+    bracketed query.
+  * Magic finders such as `findFirstByNoteText()` are not affected.
+
+  Rule: in every `conditions`, `order`, `columns` string and query-builder
+  `where()` / `orderBy()` / `columns()` call, wrap column names in square brackets:
+  `'[note_text] = :text:'`, `'order' => '[notes] DESC'`. Brackets always work,
+  so the rule costs nothing. For new tables, also avoid names that start with
+  `not` (use `comment`, `memo`, `remark` instead of `note`/`notes`) and the
+  names `null`, `true`, `false`. The core models `Providers`,
+  `IncomingRoutingTable` and `OutgoingRoutingTable` have a `note` column:
+  write `[note]` when you query them.
 
 ## Relationships
 
