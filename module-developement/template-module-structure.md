@@ -297,6 +297,9 @@ install it through the admin cabinet (**Extension modules → Install module**).
 unpacks it, runs `Setup/PbxExtensionSetup.php`, creates the module's database tables
 from your `Models/`, and registers its menu and assets.
 
+To install from a script or CI instead of the browser, use REST API v3: see
+[Installing a module over REST API v3](module-installer.md#installing-a-module-over-rest-api-v3).
+
 You do not need any custom code to get a first install working — the cloned template is
 installable as-is. Iterate from there: rename the identity, then add only the
 extension points your feature needs.
