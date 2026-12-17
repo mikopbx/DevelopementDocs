@@ -725,35 +725,51 @@ also accepts `-` and `_`, but until the package is read the install operation is
 `[A-Za-z][A-Za-z0-9]*`. An identifier like `upload-123` makes that status URL return 404.
 {% endhint %}
 
-### 3. Install and wait for the operation
+### 3. Install, enable, disable, uninstall
 
 Install, enable, disable and uninstall all run as journaled operations: the POST returns at once
-with an `operationId`, and you poll that operation until `terminal` is `true`. Define two small
-helpers first:
+with an `operationId`, and you poll that operation until `terminal` is `true`. Only one module
+operation runs at a time, so each command must wait for the previous one to complete. Define
+two helpers, then run the whole sequence as one `&&` chain, so that the first rejected command
+or failed operation stops everything after it:
 
 ```bash
-# start <url> [curl args]: POST a module command, set OP or stop on rejection
+# start <url> [curl args]: POST a module command; set OP, fail if rejected
 start() {
-  local r; r=$(curl -s -H "$AUTH" -X POST "$@")
+  local r; r=$(curl -s --max-time 60 -H "$AUTH" -X POST "$@") || return 1
   OP=$(jq -r '.data.operationId? // empty' <<<"$r")
-  [ -n "$OP" ] || { echo "rejected: $(jq -c .messages <<<"$r")"; return 1; }
+  [ -n "$OP" ] || { echo "rejected: $(jq -c .messages <<<"$r")" >&2; return 1; }
 }
-# wait_op <id>: poll OP until terminal, fail unless state is completed
+# wait_op <id>: poll OP until terminal within 300 s; fail unless completed
 wait_op() {
-  local st
-  while :; do
-    st=$(curl -s -H "$AUTH" "$API/modules/$1:getOperationStatus?operationId=$OP")
-    [ "$(jq -r .data.terminal <<<"$st")" = true ] && break
+  local st end=$((SECONDS + 300))
+  while [ $SECONDS -lt $end ]; do
+    st=$(curl -s --max-time $((end - SECONDS)) -H "$AUTH" \
+      "$API/modules/$1:getOperationStatus?operationId=$OP") || return 1
+    [ "$(jq -r .result <<<"$st")" = true ] || { echo "status failed: $st" >&2; return 1; }
+    if [ "$(jq -r .data.terminal <<<"$st")" = true ]; then
+      jq -c .data <<<"$st"
+      [ "$(jq -r .data.state <<<"$st")" = completed ]; return
+    fi
     sleep 2
   done
-  jq -c .data <<<"$st"
-  [ "$(jq -r .data.state <<<"$st")" = completed ]
+  echo "operation $OP not finished in 300 s" >&2; return 1
 }
 
-start "$API/modules:installFromPackage" \
-  --data-urlencode "filePath=$FILE_PATH" -d fileId=$FILE_ID && wait_op $FILE_ID
+install_and_toggle() {
+  start "$API/modules:installFromPackage" \
+    --data-urlencode "filePath=$FILE_PATH" -d fileId=$FILE_ID &&
+  wait_op $FILE_ID &&
+  start "$API/modules/ModuleBlackList:enable"  && wait_op ModuleBlackList &&
+  start "$API/modules/ModuleBlackList:disable" && wait_op ModuleBlackList &&
+  # keepSettings=true keeps the module DB in Backup/ModuleBlackList for the next install;
+  # keepSettings=false deletes the module's settings.
+  start "$API/modules/ModuleBlackList:uninstall" -d keepSettings=true && wait_op ModuleBlackList
+}
+install_and_toggle || echo "stopped at the first failure, see the message above"
 ```
 
+Run only the first steps of the chain if you just want the module installed and enabled.
 The final status of the install looks like this:
 
 ```json
@@ -775,24 +791,14 @@ Installing a ZIP over a module that is already installed upgrades it. An enabled
 stays enabled. The API does not ask for confirmation, so check first whether the module is
 already there if an upgrade is not what you want (see the script below).
 
-### 4. Enable, disable, uninstall
-
-Start each command only after the previous one has finished:
-
-```bash
-start "$API/modules/ModuleBlackList:enable"  && wait_op ModuleBlackList
-start "$API/modules/ModuleBlackList:disable" && wait_op ModuleBlackList
-# Deletes the module and, with keepSettings=false, its tables and settings:
-start "$API/modules/ModuleBlackList:uninstall" -d keepSettings=false && wait_op ModuleBlackList
-```
-
 Notes:
 
 - Only one module operation runs at a time. A second command while one is running returns
   HTTP 409 with `"Another module operation is still in progress"` and the running operation in
   `data.activeOperation`. Wait for `terminal: true` before sending the next one.
-- `uninstall` requires `keepSettings`: `false` drops the module tables, `true` keeps a copy of
-  the module database for the next install (see
+- `uninstall` requires `keepSettings`: `false` deletes the module database and any copy kept by
+  an earlier uninstall; `true` saves the module database to `Backup/<id>/db`, and the next
+  install of that module restores it (see
   [the uninstall pipeline](#the-uninstall-pipeline-uninstallmodule)). Without the parameter the call fails with a PHP
   error.
 - `disable` also accepts optional `reason` and `reasonText`.
@@ -810,20 +816,29 @@ before it changes anything:
 export PBX_URL=https://pbx.example.com PBX_PASSWORD=...      # or PBX_API_KEY=...
 ./install-module.sh ModuleBlackList.zip            # install + enable; refuses if already installed
 ./install-module.sh ModuleBlackList.zip --upgrade  # install over an installed module, keeps its settings
-./install-module.sh ModuleBlackList.zip --cycle    # smoke test: install, enable, disable, uninstall
+./install-module.sh ModuleBlackList.zip --cycle    # smoke test, see the warning below
 ```
 
 {% hint style="danger" %}
-`--cycle` ends with `uninstall` and `keepSettings=false`, which deletes the module and its
-settings. Use it only on a disposable PBX, or with a module id that nobody uses on that PBX.
-The script refuses to start the cycle when the module is already installed, so it never removes
-a module it did not install in the same run.
+`--cycle` installs and then uninstalls the module. Run it on a disposable PBX, or with a module
+id that nobody uses on that PBX. What the script guarantees:
+
+* It refuses to start when the module is already installed or when any module operation is
+  in progress, so it does not uninstall a module that was live before the run.
+* It uninstalls with `keepSettings=true`, so it never deletes module settings. If an earlier
+  uninstall kept settings in `Backup/<id>/db`, the install restores them and the cycle saves them
+  back; a fresh run leaves a new `Backup/<id>/db` behind.
+
+It does not lock the PBX: if someone installs the same module between the check and the
+install, the cycle upgrades and then uninstalls that installation (its settings are kept).
 {% endhint %}
 
-REST API v3 in 2026.3.40 cannot list installed modules (see below), so the script checks for
-`<modules dir>/<id>/module.json` through the Files API (`GET $API/files/<path>`). The default
-directory is `/storage/usbdisk1/mikopbx/custom_modules`; set `PBX_MODULES_DIR` if your PBX
-keeps modules elsewhere. If that directory is not found, the script stops instead of guessing.
+REST API v3 in 2026.3.40 cannot list installed modules (see below), so the script checks the
+PBX through the Files API (`GET $API/files/<path>`). It first confirms that the modules directory
+exists (default `/storage/usbdisk1/mikopbx/custom_modules`, set `PBX_MODULES_DIR` if your PBX
+keeps modules elsewhere), then looks for `<id>/module.json`. Any unexpected answer, such as
+`No access to the file`, stops the script instead of being read as "not installed". Time limits
+are wall-clock deadlines: 60 s for the upload merge and 300 s per operation.
 `PBX_INSECURE=1` adds `curl -k` for a self-signed certificate.
 
 ### Endpoints that don't work for this
